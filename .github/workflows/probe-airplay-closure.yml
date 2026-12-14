@@ -1,0 +1,55 @@
+name: probe-airplay-closure
+on:
+  push:
+    branches: [probe-closure]
+permissions:
+  contents: read
+jobs:
+  closure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Install Linux native build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -f "$sources"
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' "$sources"
+          grep -F 'Types: deb deb-src' "$sources"
+          sudo apt-get update
+          sudo apt-get install --yes build-essential clang cmake ninja-build pkg-config \
+            python3 python3-venv perl make flex bison m4 patchelf dpkg-dev gnupg \
+            libnl-3-dev libnl-genl-3-dev libavahi-compat-libdnssd-dev libdbus-1-dev
+          meson_env="$RUNNER_TEMP/effetune-airplay-tools"
+          python3 -m venv "$meson_env"
+          "$meson_env/bin/python" -m pip install --disable-pip-version-check 'meson>=1.4.0'
+          export PATH="$meson_env/bin:$PATH"
+          echo "$meson_env/bin" >> "$GITHUB_PATH"
+          test "$(command -v meson)" = "$meson_env/bin/meson"
+          meson_version="$(meson --version)"
+          echo "AirPlay Meson: $meson_version"
+          dpkg --compare-versions "$meson_version" ge 1.4.0
+
+      - name: Upgradable packages on this image
+        run: |
+          echo "ImageVersion=${ImageVersion:-?}"
+          echo "upgradable total: $(apt list --upgradable 2>/dev/null | grep -c upgradable)"
+          apt list --upgradable 2>/dev/null | grep -E '^lib' | head -100
+      - name: Build AirPlay receiver (build.yml command)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run build:airplay-receiver -- --arch x64
+      - name: Runtime closure and package versions
+        if: always()
+        run: |
+          find out/native/airplay-receiver -maxdepth 3 -type f | sort | head -120
+          find out/native/airplay-receiver -type f -name '*.so*' | while read -r f; do
+            b=$(basename "$f"); p=$(dpkg-query --search "*/$b" 2>/dev/null | head -1 | cut -d: -f1)
+            if [ -n "$p" ]; then echo "$b <- $p installed=$(dpkg-query -W -f='${Version}' "$p" 2>/dev/null) candidate=$(apt-cache policy "$p" | awk '/Candidate/{print $2}') source=$(dpkg-query -W -f='${source:Package}' "$p" 2>/dev/null)"; else echo "$b <- (private)"; fi
+          done
