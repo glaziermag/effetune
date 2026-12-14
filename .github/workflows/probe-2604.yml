@@ -1,0 +1,88 @@
+name: probe-ubuntu-2604
+on:
+  push:
+    branches: [probe-2604]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shipped:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and extract the v2.22.0 Linux AppImage
+        run: |
+          set -euo pipefail
+          gh release download v2.22.0 -R Frieve-A/effetune -p 'EffeTune-2.22.0-Linux-AppImage.zip' -D "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl"
+          sha256sum EffeTune-2.22.0-Linux-AppImage.zip
+          unzip -q EffeTune-2.22.0-Linux-AppImage.zip
+          ls -la
+          chmod +x EffeTune-*.AppImage
+          ./EffeTune-*.AppImage --appimage-extract >/dev/null
+          mkdir -p "$GITHUB_WORKSPACE/bins/shipped"
+          cp squashfs-root/resources/audio-engine/* "$GITHUB_WORKSPACE/bins/shipped/"
+          ls -la squashfs-root/resources/audio-engine squashfs-root/resources/openhome
+      - name: Inspect shipped binaries
+        run: bash .github/probe/inspect.sh bins/shipped/* "$RUNNER_TEMP"/dl/squashfs-root/resources/openhome/*
+      - name: Shipped baseline engine on the ubuntu-24.04 host (glibc 2.39)
+        run: |
+          grep PRETTY /etc/os-release; ldd --version | head -1
+          for i in 1 2; do
+            set +e; timeout 20 bins/shipped/effetune-audio-engine --backend null </dev/null >/tmp/o 2>/tmp/e; rc=$?; set -e
+            echo "run$i rc=$rc stdout_bytes=$(wc -c </tmp/o) stderr: $(head -c 300 /tmp/e)"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shipped
+          path: bins/shipped
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Toolchain
+        run: |
+          grep PRETTY /etc/os-release; echo "ImageVersion=${ImageVersion:-?}"
+          apt-config dump | grep -i variant || echo "apt variant: none"
+          sudo apt-get update -qq
+          sudo apt-get install --yes build-essential clang cmake ninja-build pkg-config >/dev/null
+          clang --version | head -1; gcc --version | head -1; cmake --version | head -1; ldd --version | head -1
+          echo | clang -dM -E - | grep -E '__AVX2__|__FMA__|__BMI2__' || echo "clang default target: no AVX2/FMA/BMI2"
+          echo | gcc -dM -E - | grep -E '__AVX2__|__FMA__|__BMI2__' || echo "gcc default target: no AVX2/FMA/BMI2"
+          dpkg -S "$(g++ -print-file-name=libstdc++.a)" || true
+          readelf -n "$(gcc -print-file-name=crt1.o)" | grep -i 'ISA needed' || echo "crt1.o: no ISA needed note"
+      - name: Build the native audio engine (build.yml command)
+        run: npm run build:audio-engine
+      - name: Inspect built binaries
+        run: bash .github/probe/inspect.sh out/native/audio-engine/linux-x64/*
+      - name: Project smoke check on the runner CPU
+        run: |
+          d=probe-dist/linux-unpacked/resources/audio-engine
+          mkdir -p "$d"
+          cp out/native/audio-engine/linux-x64/effetune-audio-engine out/native/audio-engine/linux-x64/effetune-audio-engine-v3 out/native/audio-engine/linux-x64/effetune-plugin-host native/audio-engine/THIRD_PARTY_NOTICES.txt "$d/"
+          node tools/verify-audio-engine-package.mjs probe-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: built-${{ matrix.runner }}
+          path: probe-dist/linux-unpacked/resources/audio-engine
+  oldcpu:
+    needs: [shipped, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: bins
+      - run: ls -la bins/*
+      - name: Project smoke check under qemu IvyBridge (no AVX2/FMA/BMI) and Haswell, in ubuntu:26.04
+        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:26.04 bash .github/probe/oldcpu.sh
