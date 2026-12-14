@@ -1,0 +1,51 @@
+name: probe-verify
+on:
+  push:
+    branches: [probe-verify]
+permissions:
+  contents: read
+jobs:
+  negative:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract the new step from build.yml
+        run: yq '.jobs."build-linux".steps[] | select(.name == "Verify Linux audio engine CPU baseline") | .run' .github/workflows/build.yml | tee "$RUNNER_TEMP/step.sh"
+      - name: Run it against the released v2.22.0 AppImage (must fail)
+        run: |
+          set -euo pipefail
+          gh release download v2.22.0 -R Frieve-A/effetune -p 'EffeTune-2.22.0-Linux-AppImage.zip' -D "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl" && unzip -q EffeTune-2.22.0-Linux-AppImage.zip && chmod +x EffeTune-*.AppImage && ./EffeTune-*.AppImage --appimage-extract >/dev/null
+          mkdir -p "$RUNNER_TEMP/w/dist" && ln -s "$RUNNER_TEMP/dl/squashfs-root" "$RUNNER_TEMP/w/dist/linux-unpacked"
+          cd "$RUNNER_TEMP/w"
+          set +e; bash "$RUNNER_TEMP/step.sh"; rc=$?; set -e
+          echo "new step exit code on v2.22.0: $rc"
+          test "$rc" -ne 0
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Drop the probe files so the tree is main plus the build.yml change
+        run: |
+          cp .github/probe-pincheck.sh "$RUNNER_TEMP/"
+          git rm -q .github/workflows/probe-verify.yml .github/probe-pincheck.sh
+          git status --short
+      - name: Verify workflow YAML syntax (ci.yml common)
+        run: ruby -e 'require "yaml"; Dir[".github/workflows/*.{yml,yaml}"].sort.each { |path| YAML.parse_file(path) }'
+      - name: Verify workflow actions are pinned to a commit SHA (ci.yml common)
+        run: bash "$RUNNER_TEMP/probe-pincheck.sh"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Verify CI and release contracts (ci.yml common)
+        run: |
+          set -euo pipefail
+          npm run lint
+          node --test tests/esm/ci-release-trigger-contract.test.mjs tests/esm/ci-source-verification.test.mjs \
+            tests/esm/desktop-sources.test.mjs tests/esm/openhome-windows-workflow-contract.test.mjs \
+            tests/esm/msstore-release.test.mjs tests/esm/extension-release.test.mjs tests/esm/dsp-library-docs.test.mjs
+      - name: npm run verify
+        run: npm run verify
