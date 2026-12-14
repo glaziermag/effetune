@@ -68,7 +68,8 @@ jobs:
   build-linux:
     if: inputs.stage == 'linux'
     name: Build Linux
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: Ubuntu 26.04 builds need glibc 2.43 and an x86-64-v3 CPU (#97).
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Check out Git repository
