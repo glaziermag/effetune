@@ -1,0 +1,16 @@
+name: probe-linux-release-job
+on:
+  push:
+    branches: [probe-fulljob3]
+permissions:
+  contents: read
+jobs:
+  linux:
+    uses: ./.github/workflows/build.yml
+    with:
+      stage: linux
+      release_tag: v2.22.0
+      source_sha: 8e19990781ab9630fa03da290b573bec29305561
+      third_party_source_bundle: true
+      source_verified: true
+      release_artifacts: true
